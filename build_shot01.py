@@ -66,7 +66,7 @@ def setup_scene(variant, end_frame):
         pass
     scene=bpy.context.scene
     scene.frame_start=1; scene.frame_end=end_frame
-    scene.render.engine='BLENDER_EEVEE_NEXT' if hasattr(scene,'eevee_next') else 'BLENDER_EEVEE'
+    scene.render.engine='BLENDER_EEVEE_NEXT'
     scene.render.resolution_x=RES_X; scene.render.resolution_y=RES_Y; scene.render.resolution_percentage=100
     scene.render.fps=FPS; scene.render.image_settings.file_format='PNG'
     scene.render.filepath=f"//render/{variant}/"
@@ -82,22 +82,19 @@ def setup_scene(variant, end_frame):
     scene.world.node_tree.nodes["Background"].inputs["Color"].default_value=hex_rgba("#0B0D10")
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value=1.0
 
-    # Compositor glow
+    # Blender 4.5 compositor: direct scene node tree with Fog Glow.
     scene.use_nodes=True
-    nt=scene.compositing_node_group
-    if nt is None:
-        nt=bpy.data.node_groups.new("Shot_Compositor","CompositorNodeTree")
-        scene.compositing_node_group=nt
+    nt=scene.node_tree
     nt.nodes.clear()
-    nt.interface.new_socket(name="Image", in_out="INPUT", socket_type="NodeSocketColor")
-    nt.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
-    rl=nt.nodes.new("NodeGroupInput")
+    rl=nt.nodes.new("CompositorNodeRLayers")
     glare=nt.nodes.new("CompositorNodeGlare")
-    try: glare.inputs['Type'].default_value='Fog Glow'
+    glare.glare_type='FOG_GLOW'
+    try:
+        glare.threshold=1.0
+        glare.quality='HIGH'
+        glare.size=6
     except Exception: pass
-    try: glare.inputs['Threshold'].default_value=1.0; glare.inputs['Quality'].default_value='HIGH'; glare.inputs['Size'].default_value=0.6
-    except Exception: pass
-    comp=nt.nodes.new("NodeGroupOutput")
+    comp=nt.nodes.new("CompositorNodeComposite")
     nt.links.new(rl.outputs["Image"],glare.inputs["Image"])
     nt.links.new(glare.outputs["Image"],comp.inputs["Image"])
 
