@@ -29,7 +29,6 @@ jobs:
           compression-level: 0
 
   render:
-    if: ${{ matrix.variant != 'shot01a' || matrix.chunk < 6 }}
     needs: blender-runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -39,6 +38,9 @@ jobs:
       matrix:
         variant: [shot01a, shot01b]
         chunk: [0, 1, 2, 3, 4, 5, 6]
+        exclude:
+          - variant: shot01a
+            chunk: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -57,7 +59,6 @@ jobs:
           CHUNK: ${{ matrix.chunk }}
         run: |
           if [ "$SHOT_VARIANT" = shot01a ]; then TOTAL=420; CHUNKS=6; else TOTAL=480; CHUNKS=7; fi
-          if [ "$CHUNK" -ge "$CHUNKS" ]; then echo 'Unused matrix slot'; exit 0; fi
           PER_CHUNK=$(( (TOTAL + CHUNKS - 1) / CHUNKS ))
           START=$(( CHUNK * PER_CHUNK + 1 ))
           END=$(( START + PER_CHUNK - 1 ))
