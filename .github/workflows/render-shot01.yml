@@ -1,0 +1,119 @@
+name: Render Shot 01 on GitHub
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_mp4:
+        description: 'Publish validated MP4s to the repository when all chunks finish'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  blender-runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Blender 4.5.18
+        run: |
+          curl -fL --retry 3 https://download.blender.org/release/Blender4.5/blender-4.5.18-linux-x64.tar.xz -o blender.tar.xz
+          mkdir blender-runtime
+          tar -xJf blender.tar.xz --strip-components=1 -C blender-runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-runtime
+          path: blender-runtime/
+          retention-days: 1
+          compression-level: 0
+
+  render:
+    if: ${{ matrix.variant != 'shot01a' || matrix.chunk < 6 }}
+    needs: blender-runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 13
+      matrix:
+        variant: [shot01a, shot01b]
+        chunk: [0, 1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-runtime
+          path: blender-runtime
+      - name: Install software OpenGL and X virtual framebuffer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1 libglu1-mesa libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
+      - name: Restore Blender executable permission
+        run: chmod +x blender-runtime/blender
+      - name: Render assigned frame segment
+        env:
+          SHOT_VARIANT: ${{ matrix.variant }}
+          CHUNK: ${{ matrix.chunk }}
+        run: |
+          if [ "$SHOT_VARIANT" = shot01a ]; then TOTAL=420; CHUNKS=6; else TOTAL=480; CHUNKS=7; fi
+          if [ "$CHUNK" -ge "$CHUNKS" ]; then echo 'Unused matrix slot'; exit 0; fi
+          PER_CHUNK=$(( (TOTAL + CHUNKS - 1) / CHUNKS ))
+          START=$(( CHUNK * PER_CHUNK + 1 ))
+          END=$(( START + PER_CHUNK - 1 ))
+          if [ "$END" -gt "$TOTAL" ]; then END=$TOTAL; fi
+          export FRAME_START=$START FRAME_END=$END
+          mkdir -p "render/$SHOT_VARIANT"
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 blender-runtime/blender -b -t 4 --python render_segment.py 2>&1 | tee "render-$SHOT_VARIANT-$CHUNK.log"
+          mkdir -p "artifact/$SHOT_VARIANT"
+          cp render/"$SHOT_VARIANT"/frame_*.png "artifact/$SHOT_VARIANT/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-${{ matrix.variant }}-${{ matrix.chunk }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  encode-and-publish:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: render-*
+          path: collected
+          merge-multiple: true
+      - name: Encode and verify both MP4s
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          for spec in 'shot01a 420' 'shot01b 480'; do
+            set -- $spec
+            name=$1; expected=$2
+            count=$(find "collected/$name" -maxdepth 1 -name 'frame_*.png' | wc -l)
+            echo "$name: $count/$expected frames"
+            test "$count" -eq "$expected"
+            ffmpeg -y -hide_banner -loglevel warning -framerate 30 -i "collected/$name/frame_%04d.png" -frames:v "$expected" -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart "$name.mp4"
+            ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_frames -show_entries format=duration,size -of default=noprint_wrappers=1 "$name.mp4"
+            ffmpeg -v error -i "$name.mp4" -f null -
+            echo "$name decode validation passed"
+          done
+      - name: Publish MP4s to GitHub
+        if: ${{ inputs.publish_mp4 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add shot01a.mp4 shot01b.mp4
+          git commit -m 'Publish GitHub Actions render of Shot 01A and Shot 01B'
+          git push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shot01-mp4-deliverables
+          path: |
+            shot01a.mp4
+            shot01b.mp4
+          retention-days: 14
